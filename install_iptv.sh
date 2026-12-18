@@ -1,6 +1,6 @@
 #!/bin/bash
 # ==============================================================================
-# 🚀 Instalador Completo - Koffice Pro v2.4 (Ubuntu 26.04 + LB Auto + Watchdog + 10GB + Limpeza Órfãos)
+# 🚀 Instalador Completo - Koffice Pro v2.4 (Ubuntu 26.04 + Auto-Tuning RAM + LB Auto + Watchdog + 10GB + Limpeza Órfãos)
 # ==============================================================================
 
 clear
@@ -8,6 +8,78 @@ echo "======================================================="
 echo "🚀 Instalador Koffice Pro v2.4 (Ubuntu 26.04)"
 echo "======================================================="
 sleep 2
+
+# ==============================================================================
+# 🧠 DETECTOR AUTOMÁTICO DE RAM (Evita OOM em VPS menor e mantém 4GB em servidor forte)
+# ==============================================================================
+TOTAL_RAM_MB=$(free -m | awk '/^Mem:/{print $2}')
+TOTAL_RAM_MB=${TOTAL_RAM_MB:-1024}
+
+if [ "$TOTAL_RAM_MB" -ge 15000 ]; then
+    PERFIL_VPS="Dedicado / Forte (16GB+)"
+    INNODB_BUFFER="4G"
+    INNODB_LOG="512M"
+    MAX_CONN="500"
+    TMP_TABLE="256M"
+    TABLE_CACHE="4096"
+    PHP_MEM="2048M"
+    STREAMS_RAM="8G"
+    PRECISA_SWAP=0
+elif [ "$TOTAL_RAM_MB" -ge 11000 ]; then
+    PERFIL_VPS="Forte (12GB)"
+    INNODB_BUFFER="4G"
+    INNODB_LOG="512M"
+    MAX_CONN="400"
+    TMP_TABLE="256M"
+    TABLE_CACHE="4096"
+    PHP_MEM="2048M"
+    STREAMS_RAM="4G"
+    PRECISA_SWAP=0
+elif [ "$TOTAL_RAM_MB" -ge 7000 ]; then
+    PERFIL_VPS="Média (8GB)"
+    INNODB_BUFFER="2G"
+    INNODB_LOG="256M"
+    MAX_CONN="300"
+    TMP_TABLE="128M"
+    TABLE_CACHE="2048"
+    PHP_MEM="1024M"
+    STREAMS_RAM="2G"
+    PRECISA_SWAP=1
+elif [ "$TOTAL_RAM_MB" -ge 3200 ]; then
+    PERFIL_VPS="Compacta (4GB)"
+    INNODB_BUFFER="1G"
+    INNODB_LOG="256M"
+    MAX_CONN="200"
+    TMP_TABLE="64M"
+    TABLE_CACHE="1024"
+    PHP_MEM="512M"
+    STREAMS_RAM="1G"
+    PRECISA_SWAP=1
+elif [ "$TOTAL_RAM_MB" -ge 1600 ]; then
+    PERFIL_VPS="Básica (2GB)"
+    INNODB_BUFFER="512M"
+    INNODB_LOG="128M"
+    MAX_CONN="120"
+    TMP_TABLE="32M"
+    TABLE_CACHE="512"
+    PHP_MEM="512M"
+    STREAMS_RAM="512M"
+    PRECISA_SWAP=1
+else
+    PERFIL_VPS="Mínima (1GB)"
+    INNODB_BUFFER="256M"
+    INNODB_LOG="64M"
+    MAX_CONN="80"
+    TMP_TABLE="16M"
+    TABLE_CACHE="256"
+    PHP_MEM="256M"
+    STREAMS_RAM="256M"
+    PRECISA_SWAP=1
+fi
+
+echo "🖥️  RAM detectada: ${TOTAL_RAM_MB}MB | Perfil: ${PERFIL_VPS}"
+echo "⚙️  Tuning: MariaDB=${INNODB_BUFFER} | Streams RAM=${STREAMS_RAM} | PHP=${PHP_MEM} | Conexões=${MAX_CONN}"
+echo "======================================================="
 
 read -p "🌍 Digite o domínio do painel (ex: painel.brtvs.top): " DOMAIN
 read -p "📧 Digite o e-mail do admin (para SSL e Backups): " ADMIN_EMAIL
@@ -21,6 +93,17 @@ PAINEL_URL="https://github.com/Jeanroot/iptv-kofficepro/releases/download/v1.0/k
 SQL_URL="https://github.com/Jeanroot/iptv-kofficepro/releases/download/v1.0/kofficexui_sql.zip"
 WWW_DIR="/var/www/html"
 BACKUP_DIR="/var/backups/officextream"
+
+# Cria Swap de 2GB automaticamente em VPS <= 8GB se não existir e houver espaço em disco
+if [ "$PRECISA_SWAP" -eq 1 ] && [ -z "$(swapon --show 2>/dev/null)" ] && [ ! -f /swapfile ]; then
+    AVAIL_DISK_MB=$(df -m / | awk 'NR==2{print $4}')
+    if [ "${AVAIL_DISK_MB:-0}" -gt 4096 ]; then
+        echo "💾 Criando Swap de 2GB para segurança da VPS..."
+        (fallocate -l 2G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none) && \
+        chmod 600 /swapfile && mkswap /swapfile >/dev/null 2>&1 && swapon /swapfile >/dev/null 2>&1 && \
+        (grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab) || rm -f /swapfile
+    fi
+fi
 
 echo "🧹 Passo 0/10: Limpando a instalação antiga..."
 systemctl stop apache2 >/dev/null 2>&1
@@ -53,7 +136,7 @@ iptables -A INPUT -p tcp --syn --dport 443 -m connlimit --connlimit-above 50 --c
 
 sed -i "s/upload_max_filesize = .*/upload_max_filesize = 10G/" $PHP_INI
 sed -i "s/post_max_size = .*/post_max_size = 10G/" $PHP_INI
-sed -i "s/memory_limit = .*/memory_limit = 2048M/" $PHP_INI
+sed -i "s/memory_limit = .*/memory_limit = ${PHP_MEM}/" $PHP_INI
 sed -i "s/max_execution_time = .*/max_execution_time = 3600/" $PHP_INI
 sed -i "s/max_input_time = .*/max_input_time = 3600/" $PHP_INI
 cat <<EOF > /etc/apache2/conf-available/upload-10gb.conf
@@ -78,26 +161,31 @@ Alias /phpmyadmin /usr/share/phpmyadmin
 EOF
 a2enconf phpmyadmin >/dev/null 2>&1 && a2enmod rewrite >/dev/null 2>&1
 
-cat << 'EOF' > /etc/mysql/mariadb.conf.d/99-iptv-tuning.cnf
+cat << EOF > /etc/mysql/mariadb.conf.d/99-iptv-tuning.cnf
 [mysqld]
 max_allowed_packet = 1024M
 sql_mode = ""
 wait_timeout = 60
 interactive_timeout = 60
-max_connections = 500
+max_connections = ${MAX_CONN}
 max_connect_errors = 100000
 bind-address = 127.0.0.1
-innodb_buffer_pool_size = 4G
-innodb_buffer_pool_instances = 4
-innodb_log_file_size = 512M
+innodb_buffer_pool_size = ${INNODB_BUFFER}
+innodb_log_file_size = ${INNODB_LOG}
 innodb_flush_log_at_trx_commit = 2
 innodb_flush_method = O_DIRECT
-table_open_cache = 4096
+table_open_cache = ${TABLE_CACHE}
 thread_cache_size = 64
-tmp_table_size = 256M
-max_heap_table_size = 256M
+tmp_table_size = ${TMP_TABLE}
+max_heap_table_size = ${TMP_TABLE}
 EOF
-systemctl restart mariadb && systemctl enable mariadb >/dev/null 2>&1
+
+systemctl reset-failed mariadb >/dev/null 2>&1 || true
+if ! systemctl restart mariadb; then
+    echo "❌ FATAL ERRO: O MariaDB não iniciou. Rode: journalctl -u mariadb -n 30 --no-pager"
+    exit 1
+fi
+systemctl enable mariadb >/dev/null 2>&1
 
 mariadb -u root >/dev/null 2>&1 <<EOF
 ALTER USER 'root'@'localhost' IDENTIFIED BY '${ROOT_DB_PASS}';
@@ -136,7 +224,7 @@ chown -R www-data:www-data ${WWW_DIR} && chmod -R 755 ${WWW_DIR}
 
 mkdir -p ${WWW_DIR}/streams && rm -rf ${WWW_DIR}/streams/*
 sed -i "\|${WWW_DIR}/streams|d" /etc/fstab
-echo "tmpfs ${WWW_DIR}/streams tmpfs defaults,noatime,nosuid,size=8G 0 0" >> /etc/fstab
+echo "tmpfs ${WWW_DIR}/streams tmpfs defaults,noatime,nosuid,size=${STREAMS_RAM} 0 0" >> /etc/fstab
 systemctl daemon-reload >/dev/null 2>&1 && mount -a
 
 VHOST_FILE="/etc/apache2/sites-available/${DOMAIN}.conf"
@@ -188,4 +276,4 @@ crontab -r 2>/dev/null
 ) | crontab -
 
 systemctl restart apache2 mariadb postfix && systemctl enable postfix >/dev/null 2>&1
-echo "✅ INSTALAÇÃO KOFFICE PRO V2.4 CONCLUÍDA EM https://${DOMAIN}"
+echo "✅ INSTALAÇÃO KOFFICE PRO V2.4 CONCLUÍDA EM https://${DOMAIN} (Perfil: ${PERFIL_VPS} | MariaDB: ${INNODB_BUFFER})"
